@@ -301,8 +301,8 @@ def main():
     parser.add_argument("action", choices=["build", "package", "sums"])
     parser.add_argument("folder", nargs="?", type=Path, help="for sums")
     parser.add_argument("--directory", type=Path, default=ROOT / "build", help="the build tree")
-    parser.add_argument("--fault", choices=["altered-source", "decoder-exports", "export-everything", "missing-name", "wrong-floor",
-                                            "one-architecture", "shared-runtime"])
+    parser.add_argument("--fault", choices=["altered-source", "decoder-exports", "export-everything", "missing-name",
+                                            "wrong-floor", "one-architecture", "shared-runtime"])
     arguments = parser.parse_args()
     if arguments.action == "build":
         build(arguments.directory.resolve(), arguments.fault)
