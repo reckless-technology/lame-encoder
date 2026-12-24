@@ -108,7 +108,8 @@ def check_dependencies(system, library):
     elif system == "linux":
         text = output_of(["objdump", "-p", str(library)])
         found = re.findall(r"NEEDED\s+(\S+)", text)
-        allowed = {"libc.so.6", "libm.so.6"}
+        # All glibc's: libmvec is its vector math library, which gcc calls under LAME's own -ffast-math.
+        allowed = {"libc.so.6", "libm.so.6", "libmvec.so.1"}
         soname = re.search(r"SONAME\s+(\S+)", text).group(1)
         if soname != build.library_name(system):
             fail(f"the library names itself {soname}")

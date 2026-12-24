@@ -247,7 +247,7 @@ def build(directory, fault):
         shutil.copyfile(source / name, stage / name)
     commit = output_of(["git", "-C", str(ROOT), "rev-parse", "HEAD"]).strip()
     text = build_text(system, commit, compiler_description(system), record)
-    (stage / "BUILD.txt").write_text(text, newline="\n")
+    (stage / "BUILD.txt").write_bytes(text.encode())
     print(text)
     print(f"{library.name}: {library.stat().st_size} bytes, SHA-256 {sha256(library)}")
 
@@ -284,7 +284,7 @@ def package(directory):
 def sums(folder):
     files = sorted(path for path in folder.iterdir() if path.is_file() and path.name != "SHA256SUMS")
     text = "".join(f"{sha256(path)}  {path.name}\n" for path in files)
-    (folder / "SHA256SUMS").write_text(text, newline="\n")
+    (folder / "SHA256SUMS").write_bytes(text.encode())
     print(text, end="")
 
 
