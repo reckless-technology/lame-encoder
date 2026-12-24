@@ -29,22 +29,18 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-LAME_VERSION = "4.0"
+LAME_VERSION = "4.1"
 BUILD_NUMBER = "1"
 TAG = f"{LAME_VERSION}-{BUILD_NUMBER}"
 SOURCE_NAME = f"lame-{LAME_VERSION}.tar.gz"
 SOURCE_URL = f"https://downloads.sourceforge.net/project/lame/lame/{LAME_VERSION}/{SOURCE_NAME}"
-SOURCE_SHA256 = "3df5124d5ad3a98312ffd7ba6a9b36230e4f8a3e66d3ce0f425e336c32d216eb"
+SOURCE_SHA256 = "9e429838b6f7d222c1c8b13aba22adf51a3dbb5e85ef835a1a9dc3d17967bb11"
 REPOSITORY = "https://github.com/reckless-technology/lame-encoder"
 MACOS_MINIMUM = "13.3"
 MACOS_ARCHITECTURES = ("arm64", "x86_64")
 LICENSE_FILES = ("COPYING", "LICENSE", "README")
 # Names of the decoding interface, which this library has no decoder behind.
 DECODING_NAME = re.compile(r"^_?(hip_|lame_decode)")
-# The vcxproj of LAME's own Visual Studio solution builds these, the last one as its x64 configuration does.
-WINDOWS_SOURCES = (
-    "bitstream encoder fft gain_analysis id3tag lame mpglib_interface newmdct presets psymodel quantize quantize_pvt "
-    "reservoir set_get tables takehiro util vbrquantize VbrTag version vector/xmm_quantize_sub").split()
 CONFIGURE_OPTIONS = ["--disable-static", "--enable-shared", "--disable-decoder", "--disable-frontend",
                      "--disable-gtktest"]
 ROOT = Path(__file__).resolve().parent
@@ -144,13 +140,16 @@ def build_unix(source, directory, system, architecture, fault, record):
     configure = os.path.relpath(source / "configure", work).replace(os.sep, "/")
     run(["sh", configure, *options, *settings], cwd=work, environment=environment, record=record)
 
-    # LAME's own link line, with the list of exported names replaced by ours.
+    # LAME's own link line, with our list of exported names where it puts its own. LAME's configure leaves its list
+    # out where its trial link fails, as it does against a macOS 13.3 floor with a current linker, and the library
+    # would then export every symbol: ours goes in whatever that trial said.
     makefile = (work / "libmp3lame" / "Makefile").read_text()
     flags = re.search(r"^libmp3lame_la_LDFLAGS = ((?:.*\\\n)*.*)$", makefile, re.MULTILINE).group(1)
     flags = " ".join(flags.replace("\\\n", " ").split())
-    flags, replaced = re.subn(r"-export-symbols \S+", "-export-symbols ../../exports.sym", flags)
-    if replaced != 1:
-        sys.exit(f"no export list in LAME's link line: {flags}")
+    ours = "" if fault == "export-everything" else "-export-symbols ../../exports.sym"
+    if flags.count("$(export_list_flags)") != 1:
+        sys.exit(f"no place for the export list in LAME's link line: {flags}")
+    flags = " ".join(flags.replace("$(export_list_flags)", ours).split())
     jobs = os.environ.get("BUILD_JOBS", "2")
     run(["make", f"-j{jobs}", f"libmp3lame_la_LDFLAGS={flags}"], cwd=work, environment=environment, record=record)
 
@@ -164,6 +163,12 @@ def build_unix(source, directory, system, architecture, fault, record):
     return result
 
 
+def windows_sources(source):
+    # The files LAME's own Visual Studio projects compile into libmp3lame.
+    listed = (source / "vc_solution" / "vs_libmp3lame_files.props").read_text(encoding="utf-8-sig")
+    return re.findall(r'<ClCompile Include="\.\.\\(libmp3lame\\[^"]+\.c)"', listed)
+
+
 def build_windows(source, directory, fault, record):
     work = directory / "work" / "windows"
     shutil.rmtree(work, ignore_errors=True)
@@ -171,15 +176,18 @@ def build_windows(source, directory, fault, record):
     shutil.copyfile(source / "configMS.h", work / "config.h")
     relative = os.path.relpath(source, work)
     runtime = "/MD" if fault == "shared-runtime" else "/MT"
+    # Optimization and hardening as in LAME's vs_libmp3lame_files.props and vs_lame_config.props.
     compile_command = [
-        "cl", "/nologo", "/c", "/O2", "/Ob2", "/Oi", "/Ot", runtime, "/Brepro", "/DNDEBUG", "/D_WINDOWS", "/DWIN32",
-        "/DHAVE_CONFIG_H", "/I.", f"/I{relative}", f"/I{relative}\\include", f"/I{relative}\\libmp3lame"]
-    sources = [f"{relative}\\libmp3lame\\{name}.c".replace("/", "\\") for name in WINDOWS_SOURCES]
-    run(compile_command + sources, cwd=work, record=record)
+        "cl", "/nologo", "/c", "/O2", "/Ob2", "/Oi", "/Ot", "/GF", "/Gy", "/GS", "/guard:cf", "/guard:ehcont",
+        runtime, "/Brepro", "/DNDEBUG", "/D_WINDOWS", "/DWIN32", "/DHAVE_CONFIG_H", "/I.", f"/I{relative}",
+        f"/I{relative}\\include", f"/I{relative}\\libmp3lame"]
+    listed = windows_sources(source)
+    run(compile_command + [f"{relative}\\{name}" for name in listed], cwd=work, record=record)
     definitions = "LIBRARY libmp3lame\nEXPORTS\n" + "".join(f"    {name}\n" for name in export_names(source, fault))
     (work / "libmp3lame.def").write_text(definitions)
-    objects = [f"{Path(name).name}.obj" for name in WINDOWS_SOURCES]
+    objects = [name.split("\\")[-1][:-2] + ".obj" for name in listed]
     run(["link", "/nologo", "/DLL", "/Brepro", "/MACHINE:X64", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF",
+         "/guard:cf", "/guard:ehcont", "/CETCOMPAT", "/DYNAMICBASE", "/NXCOMPAT",
          "/DEF:libmp3lame.def", "/OUT:libmp3lame.dll", *objects], cwd=work, record=record)
     return work / "libmp3lame.dll"
 
@@ -293,7 +301,7 @@ def main():
     parser.add_argument("action", choices=["build", "package", "sums"])
     parser.add_argument("folder", nargs="?", type=Path, help="for sums")
     parser.add_argument("--directory", type=Path, default=ROOT / "build", help="the build tree")
-    parser.add_argument("--fault", choices=["altered-source", "decoder-exports", "missing-name", "wrong-floor",
+    parser.add_argument("--fault", choices=["altered-source", "decoder-exports", "export-everything", "missing-name", "wrong-floor",
                                             "one-architecture", "shared-runtime"])
     arguments = parser.parse_args()
     if arguments.action == "build":

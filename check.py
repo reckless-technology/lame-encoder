@@ -57,9 +57,21 @@ def check_source(system, directory):
     build.verify_source(directory / build.SOURCE_NAME)
 
 
-def check_exports(system, library):
+def listed_names(directory):
+    # LAME's own list of exported names, read from the release archive.
+    with tarfile.open(directory / build.SOURCE_NAME) as archive:
+        listed = archive.extractfile(f"lame-{build.LAME_VERSION}/include/libmp3lame.sym")
+        return set(listed.read().decode().split())
+
+
+def check_exports(system, library, directory):
+    build.verify_source(directory / build.SOURCE_NAME)
+    listed = listed_names(directory)
     for architecture in architectures(system):
         names = exported(system, library, architecture)
+        unlisted = sorted(names - listed)
+        if unlisted:
+            fail(f"{architecture}: {len(unlisted)} names outside LAME's list are exported: {' '.join(unlisted[:8])}")
         decoding = sorted(name for name in names if build.DECODING_NAME.match(name))
         missing = sorted(set(NEEDED_NAMES) - names)
         if decoding:
@@ -215,7 +227,7 @@ def main():
     library = library.resolve()
     checks = {
         "source": lambda: check_source(system, directory),
-        "exports": lambda: check_exports(system, library),
+        "exports": lambda: check_exports(system, library, directory),
         "floors": lambda: check_floors(system, library),
         "dependencies": lambda: check_dependencies(system, library),
         "load": lambda: check_load(system, library, directory, arguments.smoke_fault),

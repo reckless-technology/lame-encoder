@@ -67,6 +67,9 @@ def main():
     subprocess.run([sys.executable, "build.py", "package", "--directory", str(directory)], check=True, cwd=build.ROOT)
     expect_failure("altered license", ["check.py", "--directory", str(directory), "--only", "package"], "COPYING is not")
 
+    if system != "windows":
+        planted_build("export-everything", "exports", "outside LAME's list")
+
     if system == "macos":
         planted_build("wrong-floor", "floors", "the oldest macOS is")
         planted_build("one-architecture", "floors", "the library holds")
