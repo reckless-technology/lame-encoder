@@ -1,0 +1,314 @@
+# Compile libmp3lame for Windows, macOS and Linux and check each library, on the organization's own runners. A run
+# started by hand with "release" ticked then signs the Windows and macOS libraries, notarizes the macOS one and leaves a
+# DRAFT release. Publishing the draft is a person's act; nothing here publishes, and a published release is never
+# changed. Signing runs only from such a run of main, never for a pull request.
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Sign, notarize and make a draft release (spends a signing)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: Linux x64
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: The toolchain
+        run: |
+          gcc --version | head -1; make --version | head -1; objdump --version | head -1
+          ldd --version | head -1; python3 --version
+      - run: python3 build.py build
+      - run: python3 build.py package
+      - name: Check the library
+        run: python3 check.py
+      - name: Every check fails on its planted fault
+        run: python3 test_checks.py
+      - name: A second build gives the same library
+        run: |
+          python3 build.py build --directory build/second
+          python3 check.py reproducible --other build/second
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          if-no-files-found: error
+          path: |
+            build/stage
+            build/dist
+            build/lame-*.tar.gz
+
+  macos:
+    name: macOS universal
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: The toolchain
+        run: |
+          sw_vers -productVersion; clang --version | head -1; make --version | head -1; python3 --version
+          arch -x86_64 /usr/bin/true || { echo "::error::Rosetta 2 is needed to run the x86_64 half"; exit 1; }
+      - run: python3 build.py build
+      - run: python3 build.py package
+      - name: Check the library
+        run: python3 check.py
+      - name: Every check fails on its planted fault
+        run: python3 test_checks.py
+      - name: A second build gives the same library
+        run: |
+          python3 build.py build --directory build/second
+          python3 check.py reproducible --other build/second
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          if-no-files-found: error
+          path: |
+            build/stage
+            build/dist
+            build/lame-*.tar.gz
+
+  windows:
+    name: Windows x64
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # VsDevCmd.bat of the newest Visual Studio with the x64 C++ tools, run in a cmd whose environment is read back,
+      # each variable it changed exported to the later steps.
+      - name: MSVC developer environment
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          if (-not $vs) { throw "No Visual Studio with the x64 C++ tools found" }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $devcmd = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          cmd.exe /c "`"$devcmd`" -arch=x64 -host_arch=x64 -no_logo && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+            }
+          }
+      - run: python build.py build
+      - run: python build.py package
+      - name: Check the library
+        run: python check.py
+      - name: Every check fails on its planted fault
+        run: python test_checks.py
+      - name: A second build gives the same library
+        shell: pwsh
+        run: |
+          python build.py build --directory build/second
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python check.py reproducible --other build/second
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            build/stage
+            build/dist
+            build/lame-*.tar.gz
+
+  sign-windows:
+    name: Sign the Windows library
+    needs: [linux, macos, windows]
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # The signing script of reckless-toolkit, a public repository, at a pinned commit.
+      - uses: actions/checkout@v7
+        with:
+          repository: reckless-technology/reckless-toolkit
+          ref: a7e47aa669d5dc35866b22a6ca9231ea41b0f1ee
+          path: toolkit
+      - uses: actions/download-artifact@v5
+        with:
+          name: windows
+          path: build
+      - name: MSVC developer environment
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          if (-not $vs) { throw "No Visual Studio with the x64 C++ tools found" }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $devcmd = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          cmd.exe /c "`"$devcmd`" -arch=x64 -host_arch=x64 -no_logo && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+            }
+          }
+      # -Check signs in and lists the certificates, spending no signing.
+      - name: eSigner's signing tool, and the account checked
+        shell: pwsh
+        env:
+          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+        run: |
+          if (-not $env:ESIGNER_USERNAME) { throw "no eSigner secrets: an unsigned library is not released" }
+          $version = 'v1.3.2'
+          $sha256 = '4afc32e8b7f79bbe1de7e4e7049aaad4e0f754357613b9bbec0e3052f06fd36b'
+          $dir = Join-Path $env:RUNNER_TOOL_CACHE "codesigntool\$version"
+          if (-not (Test-Path (Join-Path $dir 'CodeSignTool.bat'))) {
+            $zip = Join-Path $env:RUNNER_TEMP 'codesigntool.zip'
+            Invoke-WebRequest -UseBasicParsing -OutFile $zip `
+              -Uri "https://github.com/SSLcom/CodeSignTool/releases/download/$version/CodeSignTool-$version-windows.zip"
+            $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+            if ($hash -ne $sha256) { throw "CodeSignTool $version is $hash, not the pinned $sha256" }
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dir
+            Expand-Archive -Path $zip -DestinationPath $dir
+          }
+          "RECKLESS_CODESIGNTOOL=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          $env:RECKLESS_CODESIGNTOOL = $dir
+          pwsh -NoProfile -File toolkit/tools/esigner-sign.ps1 -Check
+          if ($LASTEXITCODE -ne 0) { throw "the eSigner account is not ready to sign" }
+      - name: Sign (one signing of the allowance)
+        shell: pwsh
+        env:
+          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
+          ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+        run: |
+          pwsh -NoProfile -File toolkit/tools/esigner-sign.ps1 build/stage/libmp3lame.dll
+          if ($LASTEXITCODE -ne 0) { throw "the library was not signed" }
+      - run: python build.py package
+      - name: Check the signed library and its archive
+        run: python check.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-windows
+          if-no-files-found: error
+          path: build/dist/*.zip
+
+  sign-macos:
+    name: Sign and notarize the macOS library
+    needs: [linux, macos, windows]
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, macOS, ARM64]
+    # Apple's notary service can take hours on a first submission.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: reckless-technology/reckless-toolkit
+          ref: a7e47aa669d5dc35866b22a6ca9231ea41b0f1ee
+          path: toolkit
+      - uses: actions/download-artifact@v5
+        with:
+          name: macos
+          path: build
+      - name: Open the signing keychain
+        env:
+          MACOS_DEVELOPER_ID_APPLICATION_P12: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_P12 }}
+          MACOS_DEVELOPER_ID_INSTALLER_P12: ${{ secrets.MACOS_DEVELOPER_ID_INSTALLER_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+        run: toolkit/tools/sign-mac.sh open
+      - name: Sign the library
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)
+          [ -n "$identity" ] || { echo "::error::no Developer ID Application identity"; exit 1; }
+          codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$identity" \
+            build/stage/libmp3lame.dylib
+          codesign --verify --strict --verbose=2 build/stage/libmp3lame.dylib
+          codesign --display --verbose=2 build/stage/libmp3lame.dylib
+      - run: python3 build.py package
+      - name: Check the signed library and its archive
+        run: python3 check.py
+      # A bare library and a zip can hold no stapled ticket: Apple's record of the zip's code is what Gatekeeper asks.
+      - name: Notarize the zip
+        env:
+          MACOS_NOTARY_KEY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/notary.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$MACOS_NOTARY_KEY_P8" > "$key")
+          credentials=(--key "$key" --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER_ID")
+          result=$(xcrun notarytool submit build/dist/*.zip "${credentials[@]}" --wait --timeout 3h \
+            --output-format json) || true
+          echo "$result"
+          field() { python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))" <<< "$result"; }
+          if [ "$(field status)" != "Accepted" ]; then
+            id=$(field id)
+            [ -z "$id" ] || xcrun notarytool log "$id" "${credentials[@]}" || true
+            echo "::error::Apple's notary service did not accept the zip"
+            exit 1
+          fi
+      - name: Close the signing keychain
+        if: always()
+        run: toolkit/tools/sign-mac.sh close
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-macos
+          if-no-files-found: error
+          path: build/dist/*.zip
+
+  draft-release:
+    name: Draft release
+    needs: [linux, sign-windows, sign-macos]
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v5
+        with:
+          name: linux
+          path: build
+      - uses: actions/download-artifact@v5
+        with:
+          name: signed-windows
+          path: assets
+      - uses: actions/download-artifact@v5
+        with:
+          name: signed-macos
+          path: assets
+      - name: The files, their sums, and the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(python3 -c 'import build; print(build.TAG)')
+          source_name=$(python3 -c 'import build; print(build.SOURCE_NAME)')
+          cp build/dist/*.tar.gz "build/$source_name" assets/
+          python3 -c 'import build, sys; build.verify_source(sys.argv[1])' "assets/$source_name"
+          [ "$(find assets -type f | wc -l)" -eq 4 ] || { echo "::error::not four files"; ls assets; exit 1; }
+          python3 build.py sums assets
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$tag\") | .id")
+          [ -z "$existing" ] || { echo "::error::a release $tag exists; a release is never altered"; exit 1; }
+          notes="libmp3lame of LAME, the work of the LAME project, compiled without change by Reckless Technology.
+          Distributed under the GNU Library General Public License, version 2 or later; each download holds it, and
+          $source_name is the source."
+          gh release create "$tag" assets/* --draft --target "$GITHUB_SHA" --title "$tag" --notes "$notes"
