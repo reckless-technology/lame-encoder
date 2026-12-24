@@ -13,6 +13,29 @@ runs it. For LAME itself, its documentation and its development, go to the proje
 - Each download holds the library, LAME's license, and the options and compiler it was built with.
 
 LAME is distributed under the GNU Library General Public License, version 2 or later. The scripts here are under the
-same license.
+same license ([COPYING](COPYING), the text as LAME's archive holds it).
+
+## What is built
+
+| System | File | The oldest it runs on | Signed |
+|---|---|---|---|
+| Windows x64 | `libmp3lame.dll` | Windows 10; the C runtime is compiled in | Authenticode |
+| macOS, universal | `libmp3lame.dylib` | macOS 13.3, on Apple silicon and Intel | Developer ID, notarized |
+| Linux x64 | `libmp3lame.so.0` | glibc 2.38 | no: check the sums |
+
+The library exports the names in LAME's own `include/libmp3lame.sym` except those beginning `hip_` or `lame_decode`,
+which are the decoder's interface and have no decoder behind them here.
+
+## Building it
+
+Python 3 and the system's C toolchain: gcc and make on Linux, Apple's command line tools and Rosetta 2 on macOS, and a
+Visual Studio x64 developer prompt on Windows (where the command is `python`).
+
+```sh
+python3 build.py build      # fetch the release, check its SHA-256, compile
+python3 build.py package    # the download, in build/dist
+python3 check.py            # exports, oldest system, dependencies, an encoded second of sound, the archive
+python3 test_checks.py      # plant a fault for each check and require it to fail
+```
 
 **Nothing has been released yet.**
