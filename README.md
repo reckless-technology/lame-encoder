@@ -38,4 +38,4 @@ python3 check.py            # exports, oldest system, dependencies, an encoded s
 python3 test_checks.py      # plant a fault for each check and require it to fail
 ```
 
-**Nothing has been released yet.**
+The builds are on the [releases page](https://github.com/reckless-technology/lame-encoder/releases).
