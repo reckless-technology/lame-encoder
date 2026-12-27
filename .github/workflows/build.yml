@@ -1,7 +1,7 @@
-# Compile libmp3lame for Windows, macOS and Linux and check each library, on the organization's own runners. A run
-# started by hand with "release" ticked then signs the Windows and macOS libraries, notarizes the macOS one and leaves a
-# DRAFT release. Publishing the draft is a person's act; nothing here publishes, and a published release is never
-# changed. Signing runs only from such a run of main, never for a pull request.
+# Compile libmp3lame and the lame program for Windows, macOS and Linux and check each, on the organization's own
+# runners. A run started by hand with "release" ticked then signs the Windows and macOS libraries and programs,
+# notarizes the macOS ones and leaves a DRAFT release. Publishing the draft is a person's act; nothing here publishes,
+# and a published release is never changed. Signing runs only from such a run of main, never for a pull request.
 name: build
 
 on:
@@ -35,11 +35,11 @@ jobs:
           ldd --version | head -1; python3 --version
       - run: python3 build.py build
       - run: python3 build.py package
-      - name: Check the library
+      - name: Check the library and the program
         run: python3 check.py
       - name: Every check fails on its planted fault
         run: python3 test_checks.py
-      - name: A second build gives the same library
+      - name: A second build gives the same library and program
         run: |
           python3 build.py build --directory build/second
           python3 check.py reproducible --other build/second
@@ -64,11 +64,11 @@ jobs:
           arch -x86_64 /usr/bin/true || { echo "::error::Rosetta 2 is needed to run the x86_64 half"; exit 1; }
       - run: python3 build.py build
       - run: python3 build.py package
-      - name: Check the library
+      - name: Check the library and the program
         run: python3 check.py
       - name: Every check fails on its planted fault
         run: python3 test_checks.py
-      - name: A second build gives the same library
+      - name: A second build gives the same library and program
         run: |
           python3 build.py build --directory build/second
           python3 check.py reproducible --other build/second
@@ -106,11 +106,11 @@ jobs:
           }
       - run: python build.py build
       - run: python build.py package
-      - name: Check the library
+      - name: Check the library and the program
         run: python check.py
       - name: Every check fails on its planted fault
         run: python test_checks.py
-      - name: A second build gives the same library
+      - name: A second build gives the same library and program
         shell: pwsh
         run: |
           python build.py build --directory build/second
@@ -126,7 +126,7 @@ jobs:
             build/lame-*.tar.gz
 
   sign-windows:
-    name: Sign the Windows library
+    name: Sign the Windows library and program
     needs: [linux, macos, windows]
     if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Windows, X64]
@@ -166,7 +166,7 @@ jobs:
           ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
           ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
         run: |
-          if (-not $env:ESIGNER_USERNAME) { throw "no eSigner secrets: an unsigned library is not released" }
+          if (-not $env:ESIGNER_USERNAME) { throw "no eSigner secrets: an unsigned file is not released" }
           $version = 'v1.3.2'
           $sha256 = '4afc32e8b7f79bbe1de7e4e7049aaad4e0f754357613b9bbec0e3052f06fd36b'
           $dir = Join-Path $env:RUNNER_TOOL_CACHE "codesigntool\$version"
@@ -183,7 +183,8 @@ jobs:
           $env:RECKLESS_CODESIGNTOOL = $dir
           pwsh -NoProfile -File toolkit/tools/esigner-sign.ps1 -Check
           if ($LASTEXITCODE -ne 0) { throw "the eSigner account is not ready to sign" }
-      - name: Sign (one signing of the allowance)
+      # The script signs one file a run, so the library and the program cost two signings.
+      - name: Sign (two signings of the allowance)
         shell: pwsh
         env:
           ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
@@ -191,10 +192,12 @@ jobs:
           ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
           ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
         run: |
-          pwsh -NoProfile -File toolkit/tools/esigner-sign.ps1 build/stage/libmp3lame.dll
-          if ($LASTEXITCODE -ne 0) { throw "the library was not signed" }
+          foreach ($file in 'build/stage/libmp3lame.dll', 'build/stage/lame.exe') {
+            pwsh -NoProfile -File toolkit/tools/esigner-sign.ps1 $file
+            if ($LASTEXITCODE -ne 0) { throw "$file was not signed" }
+          }
       - run: python build.py package
-      - name: Check the signed library and its archive
+      - name: Check the signed files and their archive
         run: python check.py
       - uses: actions/upload-artifact@v7
         with:
@@ -203,7 +206,7 @@ jobs:
           path: build/dist/*.zip
 
   sign-macos:
-    name: Sign and notarize the macOS library
+    name: Sign and notarize the macOS library and program
     needs: [linux, macos, windows]
     if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, macOS, ARM64]
@@ -227,21 +230,25 @@ jobs:
           MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
           MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
         run: toolkit/tools/sign-mac.sh open
-      - name: Sign the library
+      - name: Sign the library and the program
         run: |
           set -euo pipefail
           keychain="$RUNNER_TEMP/signing.keychain-db"
           identity=$(security find-identity -v -p codesigning "$keychain" |
             sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)
           [ -n "$identity" ] || { echo "::error::no Developer ID Application identity"; exit 1; }
-          codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$identity" \
-            build/stage/libmp3lame.dylib
-          codesign --verify --strict --verbose=2 build/stage/libmp3lame.dylib
-          codesign --display --verbose=2 build/stage/libmp3lame.dylib
+          # An uploaded artifact does not keep the permission to run, which the checks below need.
+          chmod 755 build/stage/lame
+          for file in build/stage/libmp3lame.dylib build/stage/lame; do
+            codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$identity" "$file"
+            codesign --verify --strict --verbose=2 "$file"
+            codesign --display --verbose=2 "$file"
+          done
       - run: python3 build.py package
-      - name: Check the signed library and its archive
+      - name: Check the signed files and their archive
         run: python3 check.py
-      # A bare library and a zip can hold no stapled ticket: Apple's record of the zip's code is what Gatekeeper asks.
+      # A bare library or program and a zip can hold no stapled ticket: Apple's record of the zip's code is what
+      # Gatekeeper asks.
       - name: Notarize the zip
         env:
           MACOS_NOTARY_KEY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
@@ -308,7 +315,7 @@ jobs:
           existing=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
             --jq ".[] | select(.tag_name == \"$tag\") | .id")
           [ -z "$existing" ] || { echo "::error::a release $tag exists; a release is never altered"; exit 1; }
-          notes="libmp3lame of LAME, the work of the LAME project, compiled without change by Reckless Technology.
-          Distributed under the GNU Library General Public License, version 2 or later; each download holds it, and
-          $source_name is the source."
+          notes="libmp3lame and the lame command-line program of LAME, the work of the LAME project, compiled without
+          change by Reckless Technology. Each download holds both, without the decoder. Distributed under the GNU
+          Library General Public License, version 2 or later; each download holds it, and $source_name is the source."
           gh release create "$tag" assets/* --draft --target "$GITHUB_SHA" --title "$tag" --notes "$notes"
