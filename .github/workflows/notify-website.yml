@@ -1,0 +1,33 @@
+# Wakes the website when a release of this repository is published.
+#
+# build.yml leaves a draft, and a person publishes it in place, which fires `release: published`. The website builds its
+# LAME page from the newest release here, but only when its pages.yml runs: this sends it the `lame-release` dispatch
+# that it accepts, so a new release shows at once. The website's daily run stays the fallback if this fails.
+#
+# Needs the organization secret PUBLIC_RELEASES_TOKEN: the built-in GITHUB_TOKEN cannot dispatch to another repository.
+# Started by hand (workflow_dispatch), it sends the same dispatch, which rebuilds and deploys the website.
+name: Notify website
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    steps:
+      - name: Tell the website
+        env:
+          GH_TOKEN: ${{ secrets.PUBLIC_RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::PUBLIC_RELEASES_TOKEN is not set or not visible here. The website's daily run will catch up."
+            exit 1
+          fi
+          gh api repos/reckless-technology/website/dispatches -f event_type=lame-release
+          echo "the website was sent lame-release"
